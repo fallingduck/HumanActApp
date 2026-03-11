@@ -1,132 +1,55 @@
-# 人体活动识别应用 (Human Activity Recognition)
+﻿# HumanActivityRec
 
-## 项目概述
+一个基于 Android + PyTorch 的人体活动识别应用。应用使用手机加速度计与陀螺仪数据，实时识别用户活动状态。
 
-这是一个基于Android的人体活动识别应用，使用手机的加速度计和陀螺仪传感器数据，通过PyTorch深度学习模型实时识别用户的活动状态。
+## 功能概览
 
-## 主要功能
+- 实时活动识别（步行、上楼、下楼、静止）
+- 传感器数据同步采集与滑窗处理
+- 本地模型推理（不依赖网络）
+- 简洁状态 UI（运行状态、识别结果、数据窗口进度）
+- 一键开始/停止识别
 
-✅ **实时活动识别**：自动识别步行、跑步、站立、坐下四种活动状态  
-✅ **数据同步采集**：同步采集加速度计和陀螺仪数据，确保数据一致性  
-✅ **智能缓冲策略**：使用滑动窗口机制，1秒推理频率  
-✅ **直观UI界面**：实时显示当前活动状态和置信度  
-✅ **用户控制**：提供开始/停止识别按钮，用户可完全控制  
+## 技术栈
 
-## 技术架构
+- Kotlin + Android ViewBinding
+- MVVM（`ActivityRecognitionViewModel`）
+- PyTorch Android (`org.pytorch:pytorch_android:2.1.0`)
+- 传感器：`TYPE_ACCELEROMETER` + `TYPE_GYROSCOPE`
 
-### 核心组件
+## 运行要求
 
-1. **SensorDataManager** - 传感器数据管理器
-   - 同步采集加速度计和陀螺仪数据
-   - 实现数据时间戳对齐机制
-   - 提供滑动窗口数据缓冲
+- Android `minSdk 24`
+- `compileSdk 36` / `targetSdk 36`
+- 设备具备加速度计和陀螺仪
+- `app/src/main/assets/` 中包含以下模型文件：
+  - `mobile_pretrain_model.pt`
+  - `mobile_classifier_model.pt`
 
-2. **ActivityRecognitionViewModel** - 活动识别视图模型
-   - 管理识别状态和结果
-   - 处理模型推理逻辑
-   - 提供UI数据绑定
+## 快速开始
 
-3. **SensorDataClassifier** - 传感器数据分类器
-   - 加载PyTorch模型
-   - 执行两阶段推理（特征提取+分类）
-   - 处理模型输入输出
-
-### 数据流
-
-```
-传感器数据 → 数据同步 → 滑动窗口 → 模型推理 → 结果展示
-```
-
-## 界面设计
-
-### 主界面功能
-- **状态指示器**：绿色（运行中）/红色（已停止）
-- **当前活动显示**：大字体显示识别的活动类型
-- **活动图标**：对应活动的直观图标
-- **置信度显示**：显示模型预测的置信度百分比
-- **控制按钮**：开始/停止识别服务
-- **数据信息**：显示缓冲区状态
-
-## 模型信息
-
-- **预训练模型**：`mobile_pretrain_model.pt` - 特征提取模型
-- **分类器模型**：`mobile_classifier_model.pt` - 活动分类模型
-- **输入格式**：120个时间步 × 6个传感器维度（3轴加速度 + 3轴陀螺仪）
-- **输出类别**：4类活动（步行、跑步、站立、坐下）
-
-## 性能特点
-
-- **推理频率**：1秒一次，平衡实时性和电池消耗
-- **数据窗口**：2秒滑动窗口（120个时间步）
-- **采样频率**：约50-60Hz（SENSOR_DELAY_GAME）
-- **同步精度**：20ms时间窗口，确保数据对齐
-
-## 使用说明
-
-### 开始使用
-1. 打开应用，进入主界面
-2. 点击"开始识别"按钮
-3. 应用将自动采集传感器数据并进行实时识别
-4. 界面会显示当前识别的活动状态和置信度
-
-### 注意事项
-- 确保手机具有加速度计和陀螺仪传感器
-- 应用需要传感器权限
-- 建议在正常使用手机姿势下进行识别
-- 识别效果可能因手机型号和使用环境而异
-
-## 开发环境
-
-- **开发语言**：Kotlin
-- **最低API**：24 (Android 7.0)
-- **目标API**：36
-- **依赖库**：
-  - PyTorch Android Lite 2.1.0
-  - AndroidX Navigation
-  - Material Design Components
-  - Lifecycle & ViewModel
+1. 使用 Android Studio 打开项目根目录。
+2. 等待 Gradle 同步完成。
+3. 连接 Android 真机并运行 `app` 模块。
+4. 在应用首页点击“开始识别”。
 
 ## 项目结构
 
+```text
+app/src/main/java/com/example/humanactivityrec/
+  MainActivity.kt
+  ActivityRecognitionViewModel.kt
+  SensorDataManager.kt
+  SensorDataClassifier.kt
+  ActivityLabelMapper.kt
+  ui/home/HomeFragment.kt
+
+app/src/main/assets/
+  mobile_pretrain_model.pt
+  mobile_classifier_model.pt
 ```
-app/
-├── src/main/
-│   ├── java/com/example/humanactivityrec/
-│   │   ├── MainActivity.kt              # 主活动
-│   │   ├── SensorDataManager.kt         # 传感器数据管理
-│   │   ├── ActivityRecognitionViewModel.kt # 识别视图模型
-│   │   ├── SensorDataClassifier.kt      # 模型分类器
-│   │   └── ui/                          # UI界面
-│   ├── res/layout/                      # 布局文件
-│   ├── res/values/                      # 资源文件
-│   └── assets/                          # 模型文件
-└── build.gradle.kts                     # 构建配置
-```
 
-## 优化特性
+## 说明
 
-### 数据同步优化
-- ✅ 统一时间戳机制
-- ✅ 20ms时间窗口匹配
-- ✅ 过期数据清理
-- ✅ 数据插值对齐
-
-### 性能优化
-- ✅ 协程处理后台任务
-- ✅ 1秒推理间隔
-- ✅ 内存有效管理
-- ✅ 滑动窗口机制
-
-### 用户体验
-- ✅ 实时状态反馈
-- ✅ 直观活动显示
-- ✅ 错误友好提示
-- ✅ 流畅界面交互
-
-## 后续计划
-
-- [ ] 后台持续运行功能
-- [ ] 活动历史记录
-- [ ] 数据导出功能
-- [ ] 电池优化策略
-- [ ] 更多活动类型支持
+- 仓库已移除 IDE 本地配置文件（如 `.idea`）等无关内容，避免环境差异导致的无效变更。
+- 如果你要继续扩展（新增活动类别、记录历史、后台持续识别），建议先补充单元测试并固定模型输入输出协议。
