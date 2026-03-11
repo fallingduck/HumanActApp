@@ -35,22 +35,30 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
     private val maxBufferSize = 200 // 最大缓冲区大小
 
     // 滑动窗口配置
-    private val windowSize = 120 // 2秒数据（60Hz采样）
-    private val slideStep = 60   // 1秒滑动步长
+    private val windowSize = WINDOW_SIZE
+    private val slideStep = SLIDE_STEP
 
     private var lastInferenceTime = 0L
-    private val inferenceInterval = 2000L // 2秒推理间隔（可调整）
+    private val inferenceInterval = INFERENCE_INTERVAL_MS
     private var inferenceCount = 0 // 推理计数器，用于调试
     private var lastDataSyncTime = 0L // 上次数据同步时间
+    @Volatile
+    private var currentBufferSize = 0
+    private var lastReportedBufferSize = -1
 
     private var scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     private var isRunning = false
     private var onDataReadyCallback: ((List<SensorDataPoint>) -> Unit)? = null
+    @Volatile
+    private var onBufferStatusChangedCallback: ((Int, Int) -> Unit)? = null
 
     companion object {
         private const val TAG = "SensorDataManager"
         private const val SENSOR_DELAY = SensorManager.SENSOR_DELAY_GAME // 约50-60Hz
+        const val WINDOW_SIZE = 120
+        const val SLIDE_STEP = 60
+        private const val INFERENCE_INTERVAL_MS = 1000L
     }
 
     init {
@@ -81,6 +89,8 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
         lastInferenceTime = 0L
         inferenceCount = 0
         lastDataSyncTime = 0L
+        currentBufferSize = 0
+        lastReportedBufferSize = -1
         
         // 重新创建协程作用域（如果之前被取消了）
         if (!scope.isActive) {
@@ -92,6 +102,7 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
         isRunning = true
 
         Log.d(TAG, "开始数据采集，状态已重置，协程作用域活跃: ${scope.isActive}")
+        reportBufferStatusIfChanged()
 
         // 注册传感器监听器
         val accelSuccess = sensorManager.registerListener(
@@ -135,6 +146,8 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
         accelDataQueue.clear()
         gyroDataQueue.clear()
         synchronizedDataBuffer.clear()
+        currentBufferSize = 0
+        reportBufferStatusIfChanged()
         
         Log.d(TAG, "传感器数据采集已停止，所有缓冲区已清空")
     }
@@ -181,6 +194,7 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
                         val syncStart = System.currentTimeMillis()
                         synchronizeSensorData()
                         checkInferenceCondition()
+                        reportBufferStatusIfChanged()
                         
                         val syncDuration = System.currentTimeMillis() - syncStart
                         lastDataSyncTime = System.currentTimeMillis()
@@ -240,6 +254,7 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
         
         // 限制缓冲区大小
         trimBuffer()
+        currentBufferSize = synchronizedDataBuffer.size
     }
 
     private fun findMatchingGyroData(accelTime: Long): Triple<Long, FloatArray, Int>? {
@@ -278,6 +293,7 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
             val removeCount = synchronizedDataBuffer.size - maxBufferSize + slideStep
             synchronizedDataBuffer.subList(0, removeCount).clear()
         }
+        currentBufferSize = synchronizedDataBuffer.size
     }
 
     private fun checkInferenceCondition() {
@@ -324,7 +340,20 @@ class SensorDataManager(private val context: Context) : SensorEventListener {
         }
     }
 
-    fun getCurrentDataSize(): Int = synchronizedDataBuffer.size
+    private fun reportBufferStatusIfChanged() {
+        if (lastReportedBufferSize == currentBufferSize) return
+        lastReportedBufferSize = currentBufferSize
+        onBufferStatusChangedCallback?.invoke(currentBufferSize, windowSize)
+    }
+
+    fun setOnBufferStatusChanged(callback: ((Int, Int) -> Unit)?) {
+        onBufferStatusChangedCallback = callback
+        reportBufferStatusIfChanged()
+    }
+
+    fun getCurrentDataSize(): Int = currentBufferSize
+
+    fun getWindowSize(): Int = windowSize
 
     fun isServiceRunning(): Boolean = isRunning
 

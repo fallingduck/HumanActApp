@@ -2,152 +2,138 @@ package com.example.humanactivityrec
 
 import android.content.Context
 import android.util.Log
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
- * PyTorch模型文件验证器
- * 用于检查模型文件的完整性和格式
+ * TorchScript model validator.
+ *
+ * Notes:
+ * - Different export pipelines may produce slightly different internal paths.
+ * - Some Android environments may fail with ZipFile(CEN) parsing for valid model files.
+ *   We therefore read entries sequentially via ZipInputStream.
  */
 object ModelValidator {
-    
+
     private const val TAG = "ModelValidator"
-    
-    /**
-     * 验证PyTorch模型文件
-     */
+
     fun validateModel(context: Context, assetName: String): ValidationResult {
         return try {
-            Log.d(TAG, "开始验证模型: $assetName")
-            
-            // 复制asset文件到本地
+            Log.d(TAG, "Start validating model: $assetName")
+
             val modelFile = copyAssetToFile(context, assetName)
             val fileSize = modelFile.length()
-            Log.d(TAG, "复制后文件大小: $fileSize 字节")
-            Log.d(TAG, "模型文件路径: ${modelFile.absolutePath}")
-            
-            // 检查文件大小
-            if (fileSize == 0L) {
+            Log.d(TAG, "Copied model size: $fileSize bytes, path=${modelFile.absolutePath}")
+
+            if (fileSize <= 0L) {
                 return ValidationResult(false, "模型文件为空")
             }
-            
-            // 检查文件大小
-            if (fileSize == 0L) {
-                return ValidationResult(false, "模型文件为空")
+
+            val header = readFileHeader(modelFile)
+            Log.d(TAG, "Model header: ${header.joinToString(" ") { "%02X".format(it) }}")
+
+            if (!hasZipMagic(header)) {
+                return ValidationResult(false, "模型文件不是TorchScript ZIP容器")
             }
-            
-            // 检查文件头（PyTorch模型通常以PK开头，表示ZIP格式）
-            val fileHeader = readFileHeader(modelFile)
-            Log.d(TAG, "文件头: ${fileHeader.joinToString(" ") { "%02X".format(it) }}")
-            
-            // 检查是否为有效的ZIP文件（PyTorch模型是ZIP格式）
-            if (!isValidZipFile(modelFile)) {
-                return ValidationResult(false, "不是有效的ZIP文件格式")
-            }
-            
-            // 检查ZIP内容
+
             val zipContents = getZipContents(modelFile)
-            Log.d(TAG, "ZIP内容:\n${zipContents.joinToString("\n")}")
-            
-            // 检查TorchScript模型文件 - 根据用户提供的格式
-            // 你的模型使用 traced_script_module.save() 保存，包含 mobile_ready_model/ 前缀
-            val modelPrefix = assetName.removeSuffix(".pt") + '/'
-            val requiredFiles = listOf(
-                "${modelPrefix}data.pkl",
-                "${modelPrefix}constants.pkl",
-                "${modelPrefix}version",
-                "${modelPrefix}byteorder"
-            )
-            val missingFiles = requiredFiles.filter { it !in zipContents }
-            
-            if (missingFiles.isNotEmpty()) {
-                return ValidationResult(false, "缺少必需文件: ${missingFiles.joinToString(", ")}")
+            if (zipContents.isEmpty()) {
+                return ValidationResult(false, "无法读取模型压缩包条目")
             }
-            
-            // 检查是否有TorchScript代码目录
-            val hasTorchScriptCode = zipContents.any { it.contains("${modelPrefix}code/__torch__") }
+
+            Log.d(TAG, "ZIP entries count=${zipContents.size}")
+
+            val normalizedEntries = zipContents.map { it.trim().replace('\\', '/') }
+            val hasDataPkl = hasEntrySuffix(normalizedEntries, "data.pkl")
+            val hasAnyDataShard = normalizedEntries.any { it.contains("/data/") }
+            val hasConstantsPkl = hasEntrySuffix(normalizedEntries, "constants.pkl")
+            val hasVersion = hasEntrySuffix(normalizedEntries, "version")
+            val hasByteorder = hasEntrySuffix(normalizedEntries, "byteorder")
+            val hasTorchScriptCode = normalizedEntries.any { it.contains("/code/__torch__/") }
+
+            // Minimum requirement: either data.pkl or tensor shards under /data/.
+            if (!hasDataPkl && !hasAnyDataShard) {
+                return ValidationResult(false, "缺少TorchScript核心数据(data.pkl 或 data/*)")
+            }
+
+            val missingMetadata = mutableListOf<String>()
+            if (!hasConstantsPkl) missingMetadata.add("constants.pkl")
+            if (!hasVersion) missingMetadata.add("version")
+            if (!hasByteorder) missingMetadata.add("byteorder")
+
+            if (missingMetadata.isNotEmpty()) {
+                Log.w(TAG, "Metadata partially missing: ${missingMetadata.joinToString(", ")}")
+            }
             if (!hasTorchScriptCode) {
-                return ValidationResult(false, "缺少TorchScript代码目录")
+                Log.w(TAG, "No code/__torch__ directory found; treating as compatible format")
             }
-            
-            ValidationResult(true, "TorchScript模型文件验证通过")
-            
+
+            val mode = if (missingMetadata.isEmpty() && hasTorchScriptCode) {
+                "标准模式"
+            } else {
+                "兼容模式"
+            }
+            ValidationResult(true, "TorchScript模型验证通过($mode)")
         } catch (e: Exception) {
-            Log.e(TAG, "模型验证失败: ${e.message}", e)
+            Log.e(TAG, "Model validation failed: ${e.message}", e)
             ValidationResult(false, "验证失败: ${e.message}")
         }
     }
-    
-    /**
-     * 复制asset文件到本地文件系统
-     */
+
     private fun copyAssetToFile(context: Context, assetName: String): File {
         val file = File(context.filesDir, "validated_$assetName")
-        
         if (file.exists()) {
             file.delete()
         }
-        
-        Log.d(TAG, "开始复制asset文件: $assetName")
-        
-        var bytesCopied = 0L
-        file.outputStream().use { outputStream ->
-            context.assets.open(assetName).use { inputStream ->
-                bytesCopied = inputStream.copyTo(outputStream)
-                Log.d(TAG, "复制完成，字节数: $bytesCopied")
+
+        file.outputStream().use { output ->
+            context.assets.open(assetName).use { input ->
+                val bytesCopied = input.copyTo(output)
+                Log.d(TAG, "Copied $bytesCopied bytes for $assetName")
             }
-            // 确保数据写入磁盘
-            outputStream.flush()
+            output.flush()
         }
-        
-        Log.d(TAG, "文件复制完成，总字节数: $bytesCopied")
+
         return file
     }
-    
-    /**
-     * 读取文件头（前16字节）
-     */
-    private fun readFileHeader(file: File): ByteArray {
+
+    private fun readFileHeader(file: File, size: Int = 16): ByteArray {
         FileInputStream(file).use { fis ->
-            val header = ByteArray(16)
-            fis.read(header)
-            return header
+            val header = ByteArray(size)
+            val read = fis.read(header)
+            return if (read <= 0) ByteArray(0) else header.copyOf(read)
         }
     }
-    
-    /**
-     * 检查是否为有效的ZIP文件
-     */
-    private fun isValidZipFile(file: File): Boolean {
-        return try {
-            ZipInputStream(FileInputStream(file)).use { zis ->
-                zis.nextEntry != null
-            }
-        } catch (e: Exception) {
-            false
-        }
+
+    private fun hasZipMagic(header: ByteArray): Boolean {
+        return header.size >= 4 &&
+            header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
     }
-    
-    /**
-     * 获取ZIP文件内容列表
-     */
+
     private fun getZipContents(file: File): List<String> {
         val contents = mutableListOf<String>()
-        
-        ZipFile(file).use { zipFile ->
-            val entries = zipFile.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
+
+        ZipInputStream(BufferedInputStream(FileInputStream(file))).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
                 contents.add(entry.name)
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
         }
-        
-        return contents.sorted()
+
+        return contents
     }
-    
+
+    private fun hasEntrySuffix(entries: List<String>, name: String): Boolean {
+        return entries.any { it == name || it.endsWith("/$name") }
+    }
+
     data class ValidationResult(
         val isValid: Boolean,
         val message: String
